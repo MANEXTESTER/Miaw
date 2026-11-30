@@ -121,17 +121,12 @@ local function screenCenter(g)
 end
 
 local function tapAt(x, y)
-    pcall(function()
-        if UIS.TouchEnabled then
-            VIM:SendTouchEvent(7, 0, x, y)
-            task.wait(0.03)
-            VIM:SendTouchEvent(7, 2, x, y)
-        else
-            VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
-            task.wait(0.02)
-            VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
-        end
-    end)
+    -- send mouse and touch both: executors differ on which one the game sees
+    pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, game, 0) end)
+    if UIS.TouchEnabled then pcall(function() VIM:SendTouchEvent(7, 0, x, y) end) end
+    task.wait(0.03)
+    pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 0) end)
+    if UIS.TouchEnabled then pcall(function() VIM:SendTouchEvent(7, 2, x, y) end) end
 end
 
 local meterCache, lastScan, lastTap, lastStart = {}, 0, 0, 0
@@ -172,14 +167,21 @@ end
 local function findMarker(meter, bar)
     local mk = meterCache.marker
     if mk and mk.Parent then return mk end
-    local ms = bar.AbsoluteSize
-    for _, d in ipairs((meter.Parent or meter):GetDescendants()) do
+    if os.clock() - (meterCache.mkScan or 0) < 0.5 then return nil end
+    meterCache.mkScan = os.clock()
+    local ms, bp = bar.AbsoluteSize, bar.AbsolutePosition
+    local root = meter:FindFirstAncestorOfClass("ScreenGui") or meter.Parent or meter
+    for _, d in ipairs(root:GetDescendants()) do
         if d ~= meter and d ~= bar and d:IsA("GuiObject") and d.Visible
             and not d:IsA("TextLabel") and not d:IsA("GuiButton") then
-            local s = d.AbsoluteSize
-            if s.Y > 0 and s.X > s.Y * 2 and s.Y < ms.Y * 0.2 and s.X >= ms.X * 0.8 then
+            local s, p = d.AbsoluteSize, d.AbsolutePosition
+            local cx = p.X + s.X / 2
+            local cy = p.Y + s.Y / 2
+            if s.Y > 0 and s.X > s.Y * 1.5 and s.Y < ms.Y * 0.2 and s.X >= ms.X * 0.8
+                and math.abs(cx - (bp.X + ms.X / 2)) < ms.X * 0.5
+                and cy > bp.Y - ms.Y * 0.15 and cy < bp.Y + ms.Y * 1.15 then
                 local c = d:IsA("ImageLabel") and d.ImageColor3 or d.BackgroundColor3
-                if c.R > 0.8 and c.G > 0.8 and c.B > 0.8 then
+                if c.R > 0.75 and c.G > 0.75 and c.B > 0.75 then
                     meterCache.marker = d
                     return d
                 end
@@ -202,11 +204,22 @@ local function readValue(meter)
     local lbl = meterCache.value
     if not (lbl and lbl.Parent) then
         lbl = nil
-        for _, d in ipairs((meter.Parent or meter):GetDescendants()) do
-            if d:IsA("TextLabel") and d.Text:match("^%s*%+%d+%s*$") then
-                lbl = d
-                meterCache.value = d
-                break
+        if os.clock() - (meterCache.valScan or 0) < 0.3 then return nil end
+        meterCache.valScan = os.clock()
+        local bar = barOf(meter)
+        local bp, bs = bar.AbsolutePosition, bar.AbsoluteSize
+        local root = meter:FindFirstAncestorOfClass("ScreenGui") or meter.Parent or meter
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text:match("^%s*%+%s*%d+%s*$") then
+                local p, s = d.AbsolutePosition, d.AbsoluteSize
+                local cx, cy = p.X + s.X / 2, p.Y + s.Y / 2
+                -- must sit beside the bar (marker label), not some other "+N" in the HUD
+                if cx > bp.X - 60 and cx < bp.X + bs.X + 300
+                    and cy > bp.Y - 80 and cy < bp.Y + bs.Y + 80 then
+                    lbl = d
+                    meterCache.value = d
+                    break
+                end
             end
         end
     end
@@ -214,6 +227,7 @@ local function readValue(meter)
 end
 
 local prevRel, prevT, armed = nil, 0, true
+local prevV, prevVT = nil, 0
 
 local function tapMeter()
     local meter = findMeter()
@@ -236,8 +250,16 @@ local function tapMeter()
         good = pred <= PERFECT_REL
     else
         local v = readValue(meter)
-        good = v ~= nil and v >= PERFECT_VALUE
-        rel = good and 0 or 1
+        dbg.val = v
+        if v then
+            local pred = v
+            if prevV and now > prevVT then
+                pred = v + (v - prevV) / (now - prevVT) * LATENCY -- lead the tap
+            end
+            prevV, prevVT = v, now
+            good = pred >= PERFECT_VALUE
+            rel = 1 - v / 20
+        end
     end
     dbg.mk, dbg.rel = mk ~= nil, rel
     if rel > 0.3 then armed = true end -- one tap per pass through the tip
@@ -282,7 +304,8 @@ local features = {
                 return nil
             end
             if inFlight then
-                dbg.text = ("flight | marker %s | pos %.2f"):format(dbg.mk and "ok" or "NOT FOUND", dbg.rel)
+                dbg.text = ("flight | marker %s | +N %s | pos %.2f"):format(
+                    dbg.mk and "ok" or "NO", tostring(dbg.val or "NO"), dbg.rel)
                 return nil
             end
             local n = 0
