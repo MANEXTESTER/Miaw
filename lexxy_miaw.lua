@@ -1,508 +1,459 @@
---[[
-  lexxy miaw :3  -  [W2] Throw a Friend for Monsters helper
-
-  UI: rebuilt from frames of the video you sent (dark portrait window, title +
-  subtitle, two small header buttons, toggle rows whose label ends in ON/OFF,
-  thin red border + red scrollbar line + red resize corner, minimize -> small
-  pill at top center). The glyph on the second header button was too blurry to
-  read; it is used here as close/unload (ASSUMPTION).
-
-  ASSUMPTIONS (unverified in-game, nothing here came from a dump):
-  - A monster is any non-player Model with a living Humanoid in Workspace.
-  - Attacking / training works by clicking the equipped Tool (Tool:Activate()).
-  Use SCAN MONSTERS and LOG REMOTES, then send me the output so the real
-  values can replace these guesses.
-]]
+-- Throw a Friend for Monsters | Delta
+-- No Learn. Finds ProximityPrompts and GUI buttons by text and triggers them.
+-- "Scan" dumps every prompt/button it can see (console + clipboard) for tuning.
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local LP = Players.LocalPlayer
+local CoreGui = game:GetService("CoreGui")
+local lp = Players.LocalPlayer
+local pgui = lp:WaitForChild("PlayerGui")
 
--- ADVANCED, optional, all UNSET (nil). Leave nil unless you know the real values.
-local OVERRIDE = {
-    MonsterContainer = nil,   -- string path, e.g. "Workspace.SomeFolder"
-    AttackRemote = nil,       -- string path to a RemoteEvent
-    AttackArgs = nil,         -- function(monsterModel) -> table
-    TrainRemote = nil,        -- string path to a RemoteEvent
-    TrainArgs = nil,          -- function() -> table
-}
+if getgenv().TAF_LOADED then
+    pcall(getgenv().TAF_LOADED)
+end
 
-local TITLE = "LEXXY MIAW :3"
-local SUBTITLE = "Throw a Friend for Monsters"
-
-local STANDOFF = 4            -- studs, uncalibrated
-local ATTACK_INTERVAL = 0.15  -- seconds, uncalibrated
-local TRAIN_INTERVAL = 0.2    -- seconds, uncalibrated
-local KILL_TIMEOUT = 12       -- seconds per monster
-local RESCAN_INTERVAL = 3     -- seconds between monster rescans
-
-local State = { farm = false, train = false, logRemotes = false }
 local alive = true
 local conns = {}
-local function track(c) conns[#conns + 1] = c return c end
 
--- ============================ OUTPUT ============================
-local subLabel
-local statusToken = 0
-local function status(msg)
-    print("[lexxy miaw] " .. tostring(msg))
-    if subLabel then
-        statusToken += 1
-        local mine = statusToken
-        subLabel.Text = string.sub(tostring(msg), 1, 40)
-        task.delay(3, function()
-            if alive and statusToken == mine and subLabel then subLabel.Text = SUBTITLE end
-        end)
-    end
+---------------------------------------------------------------- prompts
+local prompts = {}
+local function track(d)
+    if d:IsA("ProximityPrompt") then prompts[d] = true end
 end
-
-local function copyOut(text)
-    if setclipboard then return (pcall(setclipboard, text)) end
-    return false
-end
-
--- ============================ UTIL ============================
-local function finite(v)
-    local lim = 1e6
-    return v.X == v.X and v.Y == v.Y and v.Z == v.Z
-        and math.abs(v.X) < lim and math.abs(v.Y) < lim and math.abs(v.Z) < lim
-end
-
-local function resolvePath(path)
-    if type(path) ~= "string" or path == "" then return nil end
-    local node
-    for i, seg in ipairs(string.split(path, ".")) do
-        if i == 1 then
-            local ok, svc = pcall(game.GetService, game, seg)
-            node = (ok and svc) or game:FindFirstChild(seg)
-        else
-            node = node and node:FindFirstChild(seg)
-        end
-        if not node then return nil end
-    end
-    return node
-end
+for _, d in ipairs(workspace:GetDescendants()) do track(d) end
+conns[#conns + 1] = workspace.DescendantAdded:Connect(track)
+conns[#conns + 1] = workspace.DescendantRemoving:Connect(function(d) prompts[d] = nil end)
 
 local function pathOf(inst)
-    local parts, n = {}, inst
-    while n and n ~= game do
-        table.insert(parts, 1, n.Name)
-        n = n.Parent
+    local t, n, p = {}, 0, inst
+    while p and p ~= workspace and n < 6 do
+        t[#t + 1] = p.Name
+        p = p.Parent
+        n += 1
     end
-    return table.concat(parts, ".")
+    return table.concat(t, "/"):lower()
 end
 
-local function rootOf(model)
-    return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
-        or model:FindFirstChildWhichIsA("BasePart")
-end
-
--- ============================ GAME LOGIC ============================
-local function monsterAlive(model)
-    if not (model and model.Parent) then return false end
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    return hum ~= nil and hum.Health > 0
-end
-
-local function playerCharacters()
-    local set = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p.Character then set[p.Character] = true end
-    end
-    return set
-end
-
-local cache, cacheTime = {}, -math.huge
-local function monsters()
-    if os.clock() - cacheTime < RESCAN_INTERVAL then return cache end
-    cacheTime = os.clock()
-    local list, chars = {}, playerCharacters()
-    local container = resolvePath(OVERRIDE.MonsterContainer)
-    if container then
-        for _, m in ipairs(container:GetChildren()) do
-            if m:IsA("Model") and not chars[m] and monsterAlive(m) then
-                local r = rootOf(m)
-                if r then list[#list + 1] = { model = m, root = r } end
-            end
-        end
-    else
-        local n = 0
-        for _, inst in ipairs(workspace:GetDescendants()) do
-            n += 1
-            if n > 60000 then break end
-            if inst:IsA("Humanoid") and inst.Health > 0 then
-                local m = inst.Parent
-                if m and m:IsA("Model") and not chars[m] then
-                    local r = rootOf(m)
-                    if r then list[#list + 1] = { model = m, root = r } end
-                end
+local function firePrompts(match)
+    local n = 0
+    for p in pairs(prompts) do
+        if p.Parent and p.Enabled then
+            local txt = (p.ActionText .. " " .. p.ObjectText):lower()
+            if match(txt, pathOf(p)) then
+                local hold, dist, los = p.HoldDuration, p.MaxActivationDistance, p.RequiresLineOfSight
+                pcall(function()
+                    p.HoldDuration = 0
+                    p.RequiresLineOfSight = false
+                    p.MaxActivationDistance = 1e4
+                end)
+                pcall(fireproximityprompt, p)
+                pcall(function()
+                    p.HoldDuration = hold
+                    p.MaxActivationDistance = dist
+                    p.RequiresLineOfSight = los
+                end)
+                n += 1
             end
         end
     end
-    cache = list
-    return list
+    return n
 end
 
-local function pickTarget(fromPos)
-    local best, bestDist
-    for _, t in ipairs(monsters()) do
-        if monsterAlive(t.model) and t.root.Parent and finite(t.root.Position) then
-            local d = (t.root.Position - fromPos).Magnitude
-            if not bestDist or d < bestDist then best, bestDist = t, d end
+---------------------------------------------------------------- buttons
+local function shown(g)
+    local p = g
+    while p and p ~= pgui do
+        if p:IsA("GuiObject") and not p.Visible then return false end
+        if p:IsA("ScreenGui") and not p.Enabled then return false end
+        p = p.Parent
+    end
+    return true
+end
+
+local function btnText(b)
+    local t = b:IsA("TextButton") and b.Text or ""
+    for _, c in ipairs(b:GetDescendants()) do
+        if c:IsA("TextLabel") or c:IsA("TextButton") then t = t .. " " .. c.Text end
+    end
+    return t:lower()
+end
+
+local function press(b)
+    local order = { b.Activated, b.MouseButton1Click, b.MouseButton1Down, b.MouseButton1Up }
+    for _, sig in ipairs(order) do
+        local hit = false
+        if getconnections then
+            for _, c in ipairs(getconnections(sig)) do
+                hit = true
+                pcall(function() c:Fire() end)
+            end
+        elseif firesignal then
+            hit = pcall(firesignal, sig)
         end
+        if hit then return true end
     end
-    return best
-end
-
-local function fireRemote(path, args)
-    local r = resolvePath(path)
-    if not (r and r:IsA("RemoteEvent")) then return false end
-    return (pcall(function() r:FireServer(table.unpack(args)) end))
-end
-
-local function activateTool()
-    local char = LP.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum then return false end
-    local tool = char:FindFirstChildOfClass("Tool")
-    if not tool then
-        local bp = LP:FindFirstChildOfClass("Backpack")
-        tool = bp and bp:FindFirstChildOfClass("Tool")
-        if tool then hum:EquipTool(tool) end
-    end
-    if tool then tool:Activate() return true end
     return false
 end
 
-local function attackOnce(monster)
-    if OVERRIDE.AttackRemote and type(OVERRIDE.AttackArgs) == "function" then
-        return fireRemote(OVERRIDE.AttackRemote, OVERRIDE.AttackArgs(monster))
-    end
-    return activateTool()
-end
-
-local function farmLoop()
-    local lastIdle = 0
-    while alive and State.farm do
-        local char = LP.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local myRoot = char and char:FindFirstChild("HumanoidRootPart")
-        if not (hum and hum.Health > 0 and myRoot) then
-            task.wait(0.5)
-        else
-            local target = pickTarget(myRoot.Position)
-            if not target then
-                if os.clock() - lastIdle > 8 then
-                    lastIdle = os.clock()
-                    status("farm: no monster found")
-                end
-                task.wait(0.5)
-            else
-                local t0 = os.clock()
-                while alive and State.farm and os.clock() - t0 < KILL_TIMEOUT
-                    and monsterAlive(target.model) and target.root.Parent do
-                    myRoot = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-                    if not myRoot then break end
-                    local pos = target.root.Position
-                    if not finite(pos) then break end
-                    myRoot.CFrame = CFrame.lookAt(pos + Vector3.new(0, 0, STANDOFF), pos)
-                    myRoot.AssemblyLinearVelocity = Vector3.zero
-                    attackOnce(target.model)
-                    task.wait(ATTACK_INTERVAL)
-                end
-            end
+local function pressButtons(match, needShown, once)
+    local n = 0
+    for _, b in ipairs(pgui:GetDescendants()) do
+        if b:IsA("GuiButton") and (not needShown or shown(b)) and match(btnText(b)) then
+            if press(b) then n += 1 end
+            if once and n > 0 then break end
         end
     end
+    return n
 end
 
-local function trainLoop()
-    while alive and State.train do
-        if OVERRIDE.TrainRemote and type(OVERRIDE.TrainArgs) == "function" then
-            fireRemote(OVERRIDE.TrainRemote, OVERRIDE.TrainArgs())
-        else
-            activateTool()
-        end
-        task.wait(TRAIN_INTERVAL)
-    end
+---------------------------------------------------------------- tap meter
+local VIM = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
+local PERFECT_REL = 0.10   -- marker height on the bar (0 = top tip, 1 = bottom) that counts as x20
+local PERFECT_VALUE = 19   -- fallback: tap when the "+N" label reads this or more (20 = x20)
+local LATENCY = 0.05       -- seconds to lead the marker so the tap lands on the tip
+
+local function screenCenter(g)
+    local p, s = g.AbsolutePosition, g.AbsoluteSize
+    local sg = g:FindFirstAncestorOfClass("ScreenGui")
+    local dy = (sg and sg.IgnoreGuiInset) and 0 or GuiService:GetGuiInset().Y
+    return p.X + s.X / 2, p.Y + s.Y / 2 + dy
 end
 
--- ============================ DEV TOOLS ============================
-local remoteLog = {}
-local hooked = false
-local function fmtArg(v)
-    local t = typeof(v)
-    if t == "string" then return '"' .. string.sub(v, 1, 30) .. '"' end
-    if t == "Instance" then return v.Name .. ":" .. v.ClassName end
-    return string.sub(tostring(v), 1, 30)
-end
-
-local function installLogger()
-    if hooked then return true end
-    if not (hookmetamethod and getnamecallmethod) then return false end
-    local old
-    local busy = false
-    local function handler(self, ...)
-        local method = getnamecallmethod()
-        if State.logRemotes and not busy and (method == "FireServer" or method == "InvokeServer")
-            and not (checkcaller and checkcaller()) then
-            busy = true
-            local args = table.pack(...)
-            local ok, line = pcall(function()
-                local parts = {}
-                for i = 1, math.min(args.n, 6) do parts[i] = fmtArg(args[i]) end
-                return method .. " " .. pathOf(self) .. " (" .. table.concat(parts, ", ") .. ")"
-            end)
-            busy = false
-            if ok then
-                task.defer(function()
-                    remoteLog[#remoteLog + 1] = line
-                    if #remoteLog > 300 then table.remove(remoteLog, 1) end
-                    print("[lexxy miaw] " .. line)
-                end)
-            end
-        end
-        if setnamecallmethod then setnamecallmethod(method) end
-        return old(self, ...)
-    end
-    local ok = pcall(function()
-        old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+local function tapAt(x, y)
+    pcall(function()
+        VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+        task.wait(0.02)
+        VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
     end)
-    hooked = ok and old ~= nil
-    return hooked
 end
 
-local function scanMonsters()
-    local counts, n, chars = {}, 0, playerCharacters()
-    for _, inst in ipairs(workspace:GetDescendants()) do
-        n += 1
-        if n > 60000 then break end
-        if inst:IsA("Humanoid") then
-            local m = inst.Parent
-            if m and m:IsA("Model") and not chars[m] and m.Parent then
-                local key = pathOf(m.Parent)
-                counts[key] = (counts[key] or 0) + 1
+local meterCache, lastScan, lastTap, lastStart = {}, 0, 0, 0
+
+local function findMeter()
+    local m = meterCache.meter
+    if m and m.Parent and shown(m) then return m end
+    meterCache.meter, meterCache.marker = nil, nil
+    if os.clock() - lastScan < 0.5 then return nil end
+    lastScan = os.clock()
+    for _, d in ipairs(pgui:GetDescendants()) do
+        if d:IsA("TextLabel") and d.Text:lower():find("tap", 1, true) and shown(d) then
+            local p = d.Parent
+            for _ = 1, 5 do
+                if not p or p == pgui then break end
+                if p:IsA("GuiObject") and p.AbsoluteSize.Y > p.AbsoluteSize.X * 1.5 then
+                    meterCache.meter = p
+                    return p
+                end
+                p = p.Parent
             end
         end
     end
-    local list = {}
-    for k, v in pairs(counts) do list[#list + 1] = { k, v } end
-    table.sort(list, function(a, b) return a[2] > b[2] end)
-    if #list == 0 then status("scan: nothing found") return end
-    local lines = { "PlaceId=" .. tostring(game.PlaceId) .. " GameId=" .. tostring(game.GameId) }
-    for i = 1, math.min(#list, 8) do lines[#lines + 1] = list[i][1] .. "  x" .. list[i][2] end
-    local text = table.concat(lines, "\n")
-    print("[lexxy miaw] scan:\n" .. text)
-    status(copyOut(text) and "scan: copied to clipboard" or "scan: see console output")
+    return nil
 end
 
--- ============================ UI ============================
-local C = {
-    body = Color3.fromRGB(17, 17, 22),
-    line = Color3.fromRGB(32, 32, 40),
-    btn = Color3.fromRGB(34, 34, 42),
-    offTrack = Color3.fromRGB(46, 46, 54),
-    onTrack = Color3.fromRGB(46, 140, 98),
-    text = Color3.fromRGB(245, 245, 248),
-    dim = Color3.fromRGB(125, 125, 138),
-    red = Color3.fromRGB(150, 30, 42),
-    redBright = Color3.fromRGB(195, 42, 54),
+local function findMarker(meter, bar)
+    local mk = meterCache.marker
+    if mk and mk.Parent then return mk end
+    local ms = bar.AbsoluteSize
+    for _, d in ipairs((meter.Parent or meter):GetDescendants()) do
+        if d ~= meter and d ~= bar and d:IsA("GuiObject") and d.Visible
+            and not d:IsA("TextLabel") and not d:IsA("GuiButton") then
+            local s = d.AbsoluteSize
+            if s.Y > 0 and s.X > s.Y * 2 and s.Y < ms.Y * 0.2 and s.X >= ms.X * 0.8 then
+                local c = d:IsA("ImageLabel") and d.ImageColor3 or d.BackgroundColor3
+                if c.R > 0.8 and c.G > 0.8 and c.B > 0.8 then
+                    meterCache.marker = d
+                    return d
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- the real bar is the frame that carries the green->red gradient
+local function barOf(meter)
+    local g = meter:FindFirstChildWhichIsA("UIGradient", true)
+    local p = g and g.Parent
+    if p and p:IsA("GuiObject") and p.AbsoluteSize.Y > p.AbsoluteSize.X then return p end
+    return meter
+end
+
+-- the "+N" label next to the marker (N = 20 at the tip)
+local function readValue(meter)
+    local lbl = meterCache.value
+    if not (lbl and lbl.Parent) then
+        lbl = nil
+        for _, d in ipairs((meter.Parent or meter):GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text:match("^%s*%+%d+%s*$") then
+                lbl = d
+                meterCache.value = d
+                break
+            end
+        end
+    end
+    return lbl and tonumber(lbl.Text:match("%d+")) or nil
+end
+
+local prevRel, prevT, armed = nil, 0, true
+
+local function tapMeter()
+    local meter = findMeter()
+    if not meter then
+        prevRel, armed = nil, true
+        meterCache.value = nil
+        return 0
+    end
+    local now = os.clock()
+    local bar = barOf(meter)
+    local mk = findMarker(meter, bar)
+    local good, rel = false, 1
+    if mk then
+        rel = (mk.AbsolutePosition.Y + mk.AbsoluteSize.Y / 2 - bar.AbsolutePosition.Y) / bar.AbsoluteSize.Y
+        local pred = rel
+        if prevRel and now > prevT then
+            pred = rel + (rel - prevRel) / (now - prevT) * LATENCY -- lead the tap
+        end
+        prevRel, prevT = rel, now
+        good = pred <= PERFECT_REL
+    else
+        local v = readValue(meter)
+        good = v ~= nil and v >= PERFECT_VALUE
+        rel = good and 0 or 1
+    end
+    if rel > 0.3 then armed = true end -- one tap per pass through the tip
+    if good and armed and now - lastTap >= 0.1 then
+        armed = false
+        lastTap = now
+        if meter:IsA("GuiButton") then press(meter) end
+        local x, y = screenCenter(meter)
+        tapAt(x, y)
+    end
+    return 1
+end
+
+local function throwAgain()
+    for _, d in ipairs(pgui:GetDescendants()) do
+        if (d:IsA("TextLabel") or d:IsA("TextButton"))
+            and d.Text:lower():find("throw again", 1, true) and shown(d) then
+            local target = d:IsA("GuiButton") and d or d:FindFirstAncestorWhichIsA("GuiButton") or d
+            if target:IsA("GuiButton") then press(target) end
+            local x, y = screenCenter(target)
+            tapAt(x, y)
+            return 1
+        end
+    end
+    return 0
+end
+
+---------------------------------------------------------------- features
+local features = {
+    {
+        id = "farm", name = "Auto Farm", delay = 0,
+        run = function()
+            -- 1) flight: tap only when the marker hits the top tip (x20)
+            if tapMeter() > 0 then return 1 end
+            -- 2) between throws (gated so it doesn't spam)
+            local now = os.clock()
+            if now - lastStart < 0.5 then return nil end
+            lastStart = now
+            -- result screen: THROW AGAIN
+            if throwAgain() > 0 then return 1 end
+            local n = 0
+            -- friend picker: pick the bot tile (never INVITE)
+            n += pressButtons(function(t) return t:find("the bot", 1, true) ~= nil end, true, true)
+            n += firePrompts(function(txt, path)
+                if txt:find("upgrade") or path:find("upgrade") then return false end
+                return txt:find("throw") or txt:find("train") or txt:find("launch") or txt:find("fling")
+            end)
+            n += pressButtons(function(t) return t:match("^%s*start%s*$") ~= nil end, true, true)
+            return n
+        end,
+    },
+    {
+        id = "equip", name = "Equip Best", delay = 5,
+        run = function()
+            return pressButtons(function(t) return t:find("equip best", 1, true) ~= nil end, false, true)
+        end,
+    },
+    {
+        id = "plot", name = "Upgrade Plot", delay = 1.5,
+        run = function()
+            return firePrompts(function(txt, path)
+                return txt:find("upgrade") and not (path:find("train") or txt:find("train"))
+            end)
+        end,
+    },
+    {
+        id = "utrain", name = "Upgrade Training", delay = 1.5,
+        run = function()
+            return firePrompts(function(txt, path)
+                return txt:find("upgrade") and (path:find("train") or txt:find("train"))
+            end)
+        end,
+    },
 }
 
-local function new(class, props, parent)
-    local o = Instance.new(class)
-    for k, v in pairs(props) do o[k] = v end
-    if parent then o.Parent = parent end
-    return o
+---------------------------------------------------------------- UI
+local gui = Instance.new("ScreenGui")
+gui.Name = "TAF_Bench"
+gui.ResetOnSpawn = false
+gui.Parent = (gethui and gethui()) or CoreGui
+
+local FULL_H = 32 + #features * 40 + 40
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(250, FULL_H)
+main.Position = UDim2.new(0.5, -125, 0.25, 0)
+main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+main.BorderSizePixel = 0
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 0, 32)
+title.Position = UDim2.fromOffset(10, 0)
+title.BackgroundTransparency = 1
+title.Text = "Throw a Friend"
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Parent = main
+
+local function mkBtn(parent, text, x, y, w, h)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(w, h)
+    b.Position = UDim2.fromOffset(x, y)
+    b.BackgroundColor3 = Color3.fromRGB(40, 40, 46)
+    b.Text = text
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamMedium
+    b.TextSize = 12
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    b.Parent = parent
+    return b
 end
-local function corner(o, r) new("UICorner", { CornerRadius = UDim.new(0, r) }, o) end
 
-local gui = new("ScreenGui", { Name = "LexxyMiaw", ResetOnSpawn = false, IgnoreGuiInset = true,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999 })
-pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
-if not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
+local minBtn = mkBtn(main, "-", 216, 4, 28, 24)
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, 0, 1, -32)
+body.Position = UDim2.fromOffset(0, 32)
+body.BackgroundTransparency = 1
+body.Parent = main
 
-local W, H = 240, 270
-local MIN_W, MAX_W, MIN_H, MAX_H = 200, 340, 150, 420
-local HEADER_H = 48
+minBtn.MouseButton1Click:Connect(function()
+    body.Visible = not body.Visible
+    main.Size = UDim2.fromOffset(250, body.Visible and FULL_H or 32)
+end)
 
-local win = new("Frame", { Size = UDim2.fromOffset(W, H), Position = UDim2.new(0.5, -W / 2, 0.5, -H / 2),
-    BackgroundColor3 = C.body, BorderSizePixel = 0, ClipsDescendants = true }, gui)
-corner(win, 10)
-new("UIStroke", { Color = C.red, Thickness = 1, Transparency = 0.15 }, win)
-
--- header
-local header = new("Frame", { Size = UDim2.new(1, 0, 0, HEADER_H), BackgroundTransparency = 1 }, win)
-new("TextLabel", { Size = UDim2.new(1, -90, 0, 16), Position = UDim2.fromOffset(14, 8), BackgroundTransparency = 1,
-    Text = TITLE, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text,
-    TextXAlignment = Enum.TextXAlignment.Left }, header)
-subLabel = new("TextLabel", { Size = UDim2.new(1, -90, 0, 12), Position = UDim2.fromOffset(14, 26),
-    BackgroundTransparency = 1, Text = SUBTITLE, Font = Enum.Font.GothamMedium, TextSize = 9,
-    TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, header)
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundColor3 = C.line,
-    BorderSizePixel = 0 }, header)
-
-local function headerButton(text, xFromRight, cb)
-    local b = new("TextButton", { Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, xFromRight, 0, 11),
-        BackgroundColor3 = C.btn, Text = text, Font = Enum.Font.GothamBold, TextSize = 12,
-        TextColor3 = C.text, AutoButtonColor = true }, header)
-    corner(b, 6)
-    track(b.MouseButton1Click:Connect(cb))
-end
-
--- drag by header (mouse + touch)
-do
-    local dragging, startPos, startInput
-    track(header.InputBegan:Connect(function(i)
+do -- drag (mouse + touch)
+    local dragging, start, origin
+    title.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, startPos, startInput = true, win.Position, i.Position
-            track(i.Changed:Connect(function()
-                if i.UserInputState == Enum.UserInputState.End then dragging = false end
-            end))
+            dragging, start, origin = true, i.Position, main.Position
         end
-    end))
-    track(UIS.InputChanged:Connect(function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement
-            or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - startInput
-            win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end)
+    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            main.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
         end
-    end))
+    end)
+    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
 end
 
--- scrolling toggle list
-local list = new("ScrollingFrame", { Size = UDim2.new(1, 0, 1, -HEADER_H), Position = UDim2.fromOffset(0, HEADER_H),
-    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = C.redBright,
-    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    ScrollingDirection = Enum.ScrollingDirection.Y }, win)
-new("UIListLayout", { Padding = UDim.new(0, 0) }, list)
-new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 16) }, list)
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -86, 0, 28)
+status.Position = UDim2.new(0, 76, 1, -34)
+status.BackgroundTransparency = 1
+status.Text = "ready"
+status.Font = Enum.Font.Gotham
+status.TextSize = 11
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextColor3 = Color3.fromRGB(150, 150, 160)
+status.Parent = body
 
-local function toggleRow(name, onChange)
-    local row = new("TextButton", { Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1, Text = "",
-        AutoButtonColor = false }, list)
-    local label = new("TextLabel", { Size = UDim2.new(1, -90, 1, 0), Position = UDim2.fromOffset(14, 0),
-        BackgroundTransparency = 1, Text = name .. " OFF", Font = Enum.Font.GothamBold, TextSize = 11,
-        TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd }, row)
-    local track_ = new("Frame", { Size = UDim2.fromOffset(52, 26), Position = UDim2.new(1, -70, 0.5, -13),
-        BackgroundColor3 = C.offTrack }, row)
-    corner(track_, 13)
-    local knob = new("Frame", { Size = UDim2.fromOffset(20, 20), Position = UDim2.fromOffset(3, 3),
-        BackgroundColor3 = Color3.new(1, 1, 1) }, track_)
-    corner(knob, 10)
-    local on = false
-    local function set(v)
-        on = v
-        label.Text = name .. (v and " ON" or " OFF")
-        TweenService:Create(track_, TweenInfo.new(0.15), { BackgroundColor3 = v and C.onTrack or C.offTrack }):Play()
-        TweenService:Create(knob, TweenInfo.new(0.15),
-            { Position = v and UDim2.fromOffset(29, 3) or UDim2.fromOffset(3, 3) }):Play()
+local enabled = {}
+for i, f in ipairs(features) do
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -20, 0, 36)
+    row.Position = UDim2.fromOffset(10, (i - 1) * 40)
+    row.BackgroundColor3 = Color3.fromRGB(26, 26, 32)
+    row.BorderSizePixel = 0
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+    row.Parent = body
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.fromOffset(130, 36)
+    lbl.Position = UDim2.fromOffset(10, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = f.name
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = Color3.new(1, 1, 1)
+    lbl.Parent = row
+
+    local tg = mkBtn(row, "OFF", 160, 5, 60, 26)
+    tg.MouseButton1Click:Connect(function()
+        enabled[f.id] = not enabled[f.id]
+        tg.Text = enabled[f.id] and "ON" or "OFF"
+        tg.BackgroundColor3 = enabled[f.id] and Color3.fromRGB(46, 160, 90) or Color3.fromRGB(40, 40, 46)
+        if not enabled[f.id] then status.Text = f.name .. " off" end
+    end)
+
+    task.spawn(function()
+        while alive do
+            if enabled[f.id] then
+                local ok, n = pcall(f.run)
+                if ok then
+                    if n then
+                        status.Text = f.name .. ": " .. (n > 0 and (n .. " hit") or "nothing matched")
+                    end
+                else
+                    status.Text = f.name .. ": error"
+                    warn("[TAF] " .. f.id .. " " .. tostring(n))
+                end
+            end
+            task.wait(f.delay)
+        end
+    end)
+end
+
+---------------------------------------------------------------- scan
+local scanBtn = mkBtn(body, "Scan", 10, #features * 40 + 2, 60, 26)
+scanBtn.MouseButton1Click:Connect(function()
+    local out = {}
+    local c = 0
+    for p in pairs(prompts) do
+        if p.Parent and c < 120 then
+            c += 1
+            out[#out + 1] = ("P | %s | %s | %s"):format(p.ActionText, p.ObjectText, p:GetFullName())
+        end
     end
-    track(row.MouseButton1Click:Connect(function()
-        local want = not on
-        if onChange(want, set) == false then return end
-        set(want)
-    end))
-    return set
-end
-
--- red resize corner
-do
-    local handle = new("TextButton", { Size = UDim2.fromOffset(18, 18), Position = UDim2.new(1, -18, 1, -18),
-        BackgroundTransparency = 1, Text = "", ZIndex = 5 }, win)
-    new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(10, 10), BackgroundColor3 = C.redBright,
-        BorderSizePixel = 0, ZIndex = 5 }, handle)
-    local resizing, startSize, startInput
-    track(handle.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            resizing, startSize, startInput = true, win.AbsoluteSize, i.Position
-            track(i.Changed:Connect(function()
-                if i.UserInputState == Enum.UserInputState.End then resizing = false end
-            end))
-        end
-    end))
-    track(UIS.InputChanged:Connect(function(i)
-        if resizing and (i.UserInputType == Enum.UserInputType.MouseMovement
-            or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - startInput
-            W = math.clamp(startSize.X + d.X, MIN_W, MAX_W)
-            H = math.clamp(startSize.Y + d.Y, MIN_H, MAX_H)
-            win.Size = UDim2.fromOffset(W, H)
-        end
-    end))
-end
-
--- minimized pill (top center)
-local pill = new("TextButton", { Size = UDim2.fromOffset(150, 28), Position = UDim2.new(0.5, -75, 0, 8),
-    BackgroundColor3 = C.body, Text = "", AutoButtonColor = false, Visible = false }, gui)
-corner(pill, 9)
-new("UIStroke", { Color = C.red, Thickness = 1, Transparency = 0.1 }, pill)
-new("TextLabel", { Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(12, 0), BackgroundTransparency = 1,
-    Text = TITLE, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.text,
-    TextXAlignment = Enum.TextXAlignment.Left }, pill)
-local bars = {}
-for i = 1, 4 do
-    bars[i] = new("Frame", { Size = UDim2.fromOffset(3, 10), AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(1, -44 + (i - 1) * 7, 0.5, 0), BackgroundColor3 = i == 1 and C.redBright or C.red,
-        BorderSizePixel = 0 }, pill)
-end
-task.spawn(function()
-    while alive do
-        if pill.Visible then
-            for _, b in ipairs(bars) do
-                TweenService:Create(b, TweenInfo.new(0.3), { Size = UDim2.fromOffset(3, math.random(5, 16)) }):Play()
+    c = 0
+    for _, b in ipairs(pgui:GetDescendants()) do
+        if b:IsA("GuiButton") and shown(b) and c < 120 then
+            local t = btnText(b):gsub("%s+", " ")
+            if #t > 1 then
+                c += 1
+                out[#out + 1] = ("B | %s | %s"):format(t, b:GetFullName())
             end
         end
-        task.wait(0.35)
     end
+    local text = table.concat(out, "\n")
+    print(text)
+    if setclipboard then pcall(setclipboard, text) end
+    status.Text = "scan: " .. #out .. " lines (clipboard)"
 end)
 
-local function setMinimized(min)
-    win.Visible = not min
-    pill.Visible = min
-end
-track(pill.MouseButton1Click:Connect(function() setMinimized(false) end))
-
--- features (rows)
-toggleRow("AUTO FARM", function(want)
-    State.farm = want
-    if want then task.spawn(farmLoop) status("auto farm on") else status("auto farm off") end
-end)
-toggleRow("AUTO TRAIN", function(want)
-    State.train = want
-    if want then task.spawn(trainLoop) status("auto train on") else status("auto train off") end
-end)
-toggleRow("LOG REMOTES", function(want)
-    if want then
-        if not installLogger() then status("logger unavailable here") return false end
-        remoteLog = {}
-        State.logRemotes = true
-        status("logging: act in game, then turn off")
-    else
-        State.logRemotes = false
-        local text = table.concat(remoteLog, "\n")
-        if #remoteLog == 0 then status("logged nothing")
-        else status(copyOut(text) and ("copied " .. #remoteLog .. " lines") or "see console output") end
-    end
-end)
-toggleRow("SCAN MONSTERS", function(want, set)
-    if want then
-        task.defer(function()
-            scanMonsters()
-            set(false)
-        end)
-    end
-end)
-
-local function unload()
+getgenv().TAF_LOADED = function()
     alive = false
-    State.farm, State.train, State.logRemotes = false, false, false
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    gui:Destroy()
+    pcall(function() gui:Destroy() end)
 end
-headerButton("-", -72, function() setMinimized(true) end)
-headerButton("x", -40, unload)
-
-status("loaded  PlaceId=" .. tostring(game.PlaceId))
