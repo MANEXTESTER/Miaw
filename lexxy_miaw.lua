@@ -122,9 +122,15 @@ end
 
 local function tapAt(x, y)
     pcall(function()
-        VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
-        task.wait(0.02)
-        VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        if UIS.TouchEnabled then
+            VIM:SendTouchEvent(7, 0, x, y)
+            task.wait(0.03)
+            VIM:SendTouchEvent(7, 2, x, y)
+        else
+            VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            task.wait(0.02)
+            VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end
     end)
 end
 
@@ -443,6 +449,24 @@ scanBtn.MouseButton1Click:Connect(function()
             if #t > 1 then
                 c += 1
                 out[#out + 1] = ("B | %s | %s"):format(t, b:GetFullName())
+            end
+        end
+    end
+    lastScan = 0
+    local m = findMeter()
+    if m then
+        local bar = barOf(m)
+        local mk = findMarker(m, bar)
+        table.insert(out, 1, ("D | meter=%s | bar=%s | marker=%s | value=%s"):format(
+            m:GetFullName(), bar:GetFullName(), mk and mk:GetFullName() or "nil", tostring(readValue(m))))
+    else
+        table.insert(out, 1, "D | meter=nil")
+    end
+    for _, d in ipairs(pgui:GetDescendants()) do
+        if d:IsA("TextLabel") and shown(d) then
+            local t = d.Text:lower()
+            if t:find("tap", 1, true) or t:find("throw again", 1, true) or t:match("^%s*%+%d+%s*$") then
+                out[#out + 1] = ("T | %s | %s"):format(d.Text, d:GetFullName())
             end
         end
     end
