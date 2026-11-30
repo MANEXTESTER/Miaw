@@ -135,6 +135,7 @@ local function tapAt(x, y)
 end
 
 local meterCache, lastScan, lastTap, lastStart = {}, 0, 0, 0
+local dbg = { mk = false, rel = 1 }
 
 local function findMeter()
     local m = meterCache.meter
@@ -142,6 +143,16 @@ local function findMeter()
     meterCache.meter, meterCache.marker = nil, nil
     if os.clock() - lastScan < 0.5 then return nil end
     lastScan = os.clock()
+    for _, d in ipairs(pgui:GetDescendants()) do
+        if d:IsA("UIGradient") then
+            local p = d.Parent
+            if p and p:IsA("GuiObject") and p.AbsoluteSize.Y > 80
+                and p.AbsoluteSize.Y > p.AbsoluteSize.X * 2 and shown(p) then
+                meterCache.meter = p
+                return p
+            end
+        end
+    end
     for _, d in ipairs(pgui:GetDescendants()) do
         if d:IsA("TextLabel") and d.Text:lower():find("tap", 1, true) and shown(d) then
             local p = d.Parent
@@ -228,6 +239,7 @@ local function tapMeter()
         good = v ~= nil and v >= PERFECT_VALUE
         rel = good and 0 or 1
     end
+    dbg.mk, dbg.rel = mk ~= nil, rel
     if rel > 0.3 then armed = true end -- one tap per pass through the tip
     if good and armed and now - lastTap >= 0.1 then
         armed = false
@@ -258,14 +270,21 @@ local features = {
     {
         id = "farm", name = "Auto Farm", delay = 0,
         run = function()
-            -- 1) flight: tap only when the marker hits the top tip (x20)
-            if tapMeter() > 0 then return 1 end
-            -- 2) between throws (gated so it doesn't spam)
+            -- 1) flight: tap only when the marker hits the top tip (x20), every frame
+            local inFlight = tapMeter() > 0
+            -- 2) slower checks (gated so they don't spam)
             local now = os.clock()
-            if now - lastStart < 0.5 then return nil end
+            if now - lastStart < 0.4 then return nil end
             lastStart = now
-            -- result screen: THROW AGAIN
-            if throwAgain() > 0 then return 1 end
+            -- result screen: THROW AGAIN is checked even while a meter seems active
+            if throwAgain() > 0 then
+                dbg.text = "THROW AGAIN pressed"
+                return nil
+            end
+            if inFlight then
+                dbg.text = ("flight | marker %s | pos %.2f"):format(dbg.mk and "ok" or "NOT FOUND", dbg.rel)
+                return nil
+            end
             local n = 0
             -- friend picker: pick the bot tile (never INVITE)
             n += pressButtons(function(t) return t:find("the bot", 1, true) ~= nil end, true, true)
@@ -419,7 +438,11 @@ for i, f in ipairs(features) do
                 local ok, n = pcall(f.run)
                 if ok then
                     if n then
-                        status.Text = f.name .. ": " .. (n > 0 and (n .. " hit") or "nothing matched")
+                        status.Text = f.name .. ": " .. (n > 0 and (n .. " hit") or "idle, nothing on screen")
+                    end
+                    if dbg.text then
+                        status.Text = dbg.text
+                        dbg.text = nil
                     end
                 else
                     status.Text = f.name .. ": error"
