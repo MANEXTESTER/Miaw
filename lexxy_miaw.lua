@@ -18,7 +18,7 @@ local conns = {}
 ---------------------------------------------------------------- prompts
 local prompts = {}
 local function track(d)
-    if d:IsA("ProximityPrompt") then prompts[d] = true end
+    if d:IsA("ProximityPrompt") then prompts[d] = false end -- false = not cached yet
 end
 for _, d in ipairs(workspace:GetDescendants()) do track(d) end
 conns[#conns + 1] = workspace.DescendantAdded:Connect(track)
@@ -36,10 +36,13 @@ end
 
 local function firePrompts(match)
     local n = 0
-    for p in pairs(prompts) do
+    for p, info in pairs(prompts) do
         if p.Parent and p.Enabled then
-            local txt = (p.ActionText .. " " .. p.ObjectText):lower()
-            if match(txt, pathOf(p)) then
+            if not info then
+                info = { txt = (p.ActionText .. " " .. p.ObjectText):lower(), path = pathOf(p) }
+                prompts[p] = info
+            end
+            if match(info.txt, info.path) then
                 local hold, dist, los = p.HoldDuration, p.MaxActivationDistance, p.RequiresLineOfSight
                 pcall(function()
                     p.HoldDuration = 0
@@ -95,13 +98,43 @@ local function press(b)
     return false
 end
 
+-- registry: tracked once, so nothing has to GetDescendants() the whole GUI every tick
+local reg = { btn = {}, lbl = {}, grad = {} }
+local function regAdd(d)
+    if d:IsA("GuiButton") then reg.btn[d] = true
+    elseif d:IsA("TextLabel") then reg.lbl[d] = true
+    elseif d:IsA("UIGradient") then reg.grad[d] = true end
+end
+for _, d in ipairs(pgui:GetDescendants()) do regAdd(d) end
+conns[#conns + 1] = pgui.DescendantAdded:Connect(regAdd)
+conns[#conns + 1] = pgui.DescendantRemoving:Connect(function(d)
+    reg.btn[d], reg.lbl[d], reg.grad[d] = nil, nil, nil
+end)
+
+local function findByText(match, needShown)
+    local out, seen = {}, {}
+    local function consider(d)
+        local text = d.Text
+        if text ~= "" and match(text:lower()) then
+            local t = d:IsA("GuiButton") and d or d:FindFirstAncestorWhichIsA("GuiButton")
+            if t and not seen[t] and (not needShown or shown(t)) then
+                seen[t] = true
+                out[#out + 1] = t
+            end
+        end
+    end
+    for d in pairs(reg.lbl) do consider(d) end
+    for d in pairs(reg.btn) do
+        if d:IsA("TextButton") then consider(d) end
+    end
+    return out
+end
+
 local function pressButtons(match, needShown, once)
     local n = 0
-    for _, b in ipairs(pgui:GetDescendants()) do
-        if b:IsA("GuiButton") and (not needShown or shown(b)) and match(btnText(b)) then
-            if press(b) then n += 1 end
-            if once and n > 0 then break end
-        end
+    for _, b in ipairs(findByText(match, needShown)) do
+        if press(b) then n += 1 end
+        if once and n > 0 then break end
     end
     return n
 end
@@ -129,27 +162,25 @@ local function tapAt(x, y)
     if UIS.TouchEnabled then pcall(function() VIM:SendTouchEvent(7, 2, x, y) end) end
 end
 
-local meterCache, lastScan, lastTap, lastStart = {}, 0, 0, 0
+local meterCache, lastScan, lastTap, lastStart, lastIdle = {}, 0, 0, 0, 0
 local dbg = { mk = false, rel = 1 }
 
 local function findMeter()
     local m = meterCache.meter
     if m and m.Parent and shown(m) then return m end
-    meterCache.meter, meterCache.marker = nil, nil
-    if os.clock() - lastScan < 0.5 then return nil end
+    meterCache.meter, meterCache.marker, meterCache.bar, meterCache.value = nil, nil, nil, nil
+    if os.clock() - lastScan < 0.15 then return nil end
     lastScan = os.clock()
-    for _, d in ipairs(pgui:GetDescendants()) do
-        if d:IsA("UIGradient") then
-            local p = d.Parent
-            if p and p:IsA("GuiObject") and p.AbsoluteSize.Y > 80
-                and p.AbsoluteSize.Y > p.AbsoluteSize.X * 2 and shown(p) then
-                meterCache.meter = p
-                return p
-            end
+    for d in pairs(reg.grad) do
+        local p = d.Parent
+        if p and p:IsA("GuiObject") and p.AbsoluteSize.Y > 80
+            and p.AbsoluteSize.Y > p.AbsoluteSize.X * 2 and shown(p) then
+            meterCache.meter = p
+            return p
         end
     end
-    for _, d in ipairs(pgui:GetDescendants()) do
-        if d:IsA("TextLabel") and d.Text:lower():find("tap", 1, true) and shown(d) then
+    for d in pairs(reg.lbl) do
+        if d.Text:lower():find("tap", 1, true) and shown(d) then
             local p = d.Parent
             for _ = 1, 5 do
                 if not p or p == pgui then break end
@@ -167,7 +198,7 @@ end
 local function findMarker(meter, bar)
     local mk = meterCache.marker
     if mk and mk.Parent then return mk end
-    if os.clock() - (meterCache.mkScan or 0) < 0.5 then return nil end
+    if os.clock() - (meterCache.mkScan or 0) < 1.5 then return nil end
     meterCache.mkScan = os.clock()
     local ms, bp = bar.AbsoluteSize, bar.AbsolutePosition
     local root = meter:FindFirstAncestorOfClass("ScreenGui") or meter.Parent or meter
@@ -193,9 +224,15 @@ end
 
 -- the real bar is the frame that carries the green->red gradient
 local function barOf(meter)
+    local b = meterCache.bar
+    if b and b.Parent then return b end
     local g = meter:FindFirstChildWhichIsA("UIGradient", true)
     local p = g and g.Parent
-    if p and p:IsA("GuiObject") and p.AbsoluteSize.Y > p.AbsoluteSize.X then return p end
+    if p and p:IsA("GuiObject") and p.AbsoluteSize.Y > p.AbsoluteSize.X then
+        meterCache.bar = p
+        return p
+    end
+    meterCache.bar = meter
     return meter
 end
 
@@ -204,7 +241,7 @@ local function readValue(meter)
     local lbl = meterCache.value
     if not (lbl and lbl.Parent) then
         lbl = nil
-        if os.clock() - (meterCache.valScan or 0) < 0.3 then return nil end
+        if os.clock() - (meterCache.valScan or 0) < 1 then return nil end
         meterCache.valScan = os.clock()
         local bar = barOf(meter)
         local bp, bs = bar.AbsolutePosition, bar.AbsoluteSize
@@ -274,15 +311,21 @@ local function tapMeter()
 end
 
 local function throwAgain()
-    for _, d in ipairs(pgui:GetDescendants()) do
-        if (d:IsA("TextLabel") or d:IsA("TextButton"))
-            and d.Text:lower():find("throw again", 1, true) and shown(d) then
+    local function try(d)
+        if d.Text:lower():find("throw again", 1, true) and shown(d) then
             local target = d:IsA("GuiButton") and d or d:FindFirstAncestorWhichIsA("GuiButton") or d
             if target:IsA("GuiButton") then press(target) end
             local x, y = screenCenter(target)
             tapAt(x, y)
-            return 1
+            return true
         end
+        return false
+    end
+    for d in pairs(reg.lbl) do
+        if try(d) then return 1 end
+    end
+    for d in pairs(reg.btn) do
+        if d:IsA("TextButton") and try(d) then return 1 end
     end
     return 0
 end
@@ -290,13 +333,15 @@ end
 ---------------------------------------------------------------- features
 local features = {
     {
-        id = "farm", name = "Auto Farm", delay = 0,
+        id = "farm", name = "Auto Farm", delay = 0.1,
+        -- every frame during a flight (needed for the perfect tap), relaxed when idle
+        wait = function() return meterCache.meter and 0 or 0.1 end,
         run = function()
-            -- 1) flight: tap only when the marker hits the top tip (x20), every frame
+            -- 1) flight: tap only when the marker hits the top tip (x20)
             local inFlight = tapMeter() > 0
             -- 2) slower checks (gated so they don't spam)
             local now = os.clock()
-            if now - lastStart < 0.4 then return nil end
+            if now - lastStart < 0.5 then return nil end
             lastStart = now
             -- result screen: THROW AGAIN is checked even while a meter seems active
             if throwAgain() > 0 then
@@ -308,6 +353,8 @@ local features = {
                     dbg.mk and "ok" or "NO", tostring(dbg.val or "NO"), dbg.rel)
                 return nil
             end
+            if now - lastIdle < 1.5 then return nil end
+            lastIdle = now
             local n = 0
             -- friend picker: pick the bot tile (never INVITE)
             n += pressButtons(function(t) return t:find("the bot", 1, true) ~= nil end, true, true)
@@ -472,7 +519,7 @@ for i, f in ipairs(features) do
                     warn("[TAF] " .. f.id .. " " .. tostring(n))
                 end
             end
-            task.wait(f.delay)
+            task.wait(f.wait and f.wait() or f.delay)
         end
     end)
 end
