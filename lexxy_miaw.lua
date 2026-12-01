@@ -391,144 +391,86 @@ local features = {
 }
 
 ---------------------------------------------------------------- UI
-local gui = Instance.new("ScreenGui")
-gui.Name = "TAF_Bench"
-gui.ResetOnSpawn = false
-gui.Parent = (gethui and gethui()) or CoreGui
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local StatsService = game:GetService("Stats")
 
-local FULL_H = 32 + #features * 40 + 40
-local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(250, FULL_H)
-main.Position = UDim2.new(0.5, -125, 0.25, 0)
-main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-main.BorderSizePixel = 0
-main.Parent = gui
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -40, 0, 32)
-title.Position = UDim2.fromOffset(10, 0)
-title.BackgroundTransparency = 1
-title.Text = "Throw a Friend"
-title.Font = Enum.Font.GothamBold
-title.TextSize = 14
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.TextColor3 = Color3.new(1, 1, 1)
-title.Parent = main
-
-local function mkBtn(parent, text, x, y, w, h)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(w, h)
-    b.Position = UDim2.fromOffset(x, y)
-    b.BackgroundColor3 = Color3.fromRGB(40, 40, 46)
-    b.Text = text
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.Font = Enum.Font.GothamMedium
-    b.TextSize = 12
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-    b.Parent = parent
-    return b
-end
-
-local minBtn = mkBtn(main, "-", 216, 4, 28, 24)
-local body = Instance.new("Frame")
-body.Size = UDim2.new(1, 0, 1, -32)
-body.Position = UDim2.fromOffset(0, 32)
-body.BackgroundTransparency = 1
-body.Parent = main
-
-minBtn.MouseButton1Click:Connect(function()
-    body.Visible = not body.Visible
-    main.Size = UDim2.fromOffset(250, body.Visible and FULL_H or 32)
-end)
-
-do -- drag (mouse + touch)
-    local dragging, start, origin
-    title.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, start, origin = true, i.Position, main.Position
-        end
-    end)
-    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - start
-            main.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
-        end
-    end)
-    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-end
-
-local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1, -86, 0, 28)
-status.Position = UDim2.new(0, 76, 1, -34)
-status.BackgroundTransparency = 1
-status.Text = "ready"
-status.Font = Enum.Font.Gotham
-status.TextSize = 11
-status.TextXAlignment = Enum.TextXAlignment.Left
-status.TextColor3 = Color3.fromRGB(150, 150, 160)
-status.Parent = body
-
+local VERSION = "2.0"
+local CONFIG_FILE = "TAF_config.json"
 local enabled = {}
-for i, f in ipairs(features) do
-    local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -20, 0, 36)
-    row.Position = UDim2.fromOffset(10, (i - 1) * 40)
-    row.BackgroundColor3 = Color3.fromRGB(26, 26, 32)
-    row.BorderSizePixel = 0
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
-    row.Parent = body
 
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.fromOffset(130, 36)
-    lbl.Position = UDim2.fromOffset(10, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = f.name
-    lbl.Font = Enum.Font.Gotham
-    lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.TextColor3 = Color3.new(1, 1, 1)
-    lbl.Parent = row
+local C = {
+    bg     = Color3.fromRGB(13, 14, 18),
+    panel  = Color3.fromRGB(19, 20, 26),
+    card   = Color3.fromRGB(25, 27, 35),
+    line   = Color3.fromRGB(40, 43, 55),
+    text   = Color3.fromRGB(236, 238, 245),
+    sub    = Color3.fromRGB(138, 143, 160),
+    accent = Color3.fromRGB(116, 134, 255),
+    good   = Color3.fromRGB(70, 200, 130),
+    off    = Color3.fromRGB(52, 55, 68),
+}
 
-    local tg = mkBtn(row, "OFF", 160, 5, 60, 26)
-    tg.MouseButton1Click:Connect(function()
-        enabled[f.id] = not enabled[f.id]
-        tg.Text = enabled[f.id] and "ON" or "OFF"
-        tg.BackgroundColor3 = enabled[f.id] and Color3.fromRGB(46, 160, 90) or Color3.fromRGB(40, 40, 46)
-        if not enabled[f.id] then status.Text = f.name .. " off" end
-    end)
-
-    task.spawn(function()
-        while alive do
-            if enabled[f.id] then
-                local ok, n = pcall(f.run)
-                if ok then
-                    if n then
-                        status.Text = f.name .. ": " .. (n > 0 and (n .. " hit") or "idle, nothing on screen")
-                    end
-                    if dbg.text then
-                        status.Text = dbg.text
-                        dbg.text = nil
-                    end
-                else
-                    status.Text = f.name .. ": error"
-                    warn("[TAF] " .. f.id .. " " .. tostring(n))
-                end
-            end
-            task.wait(f.wait and f.wait() or f.delay)
-        end
-    end)
+---------------------------------------------------------------- helpers
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
 end
 
----------------------------------------------------------------- scan
-local scanBtn = mkBtn(body, "Scan", 10, #features * 40 + 2, 60, 26)
-scanBtn.MouseButton1Click:Connect(function()
-    local out = {}
-    local c = 0
+local function corner(o, r)
+    return new("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+end
+
+local function stroke(o, color, th)
+    return new("UIStroke", {
+        Color = color or C.line, Thickness = th or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, o)
+end
+
+local function tween(o, t, props)
+    TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+local function label(parent, text, size, color, font, xalign)
+    return new("TextLabel", {
+        BackgroundTransparency = 1, Text = text, TextSize = size or 12,
+        TextColor3 = color or C.text, Font = font or Enum.Font.Gotham,
+        TextXAlignment = xalign or Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, parent)
+end
+
+---------------------------------------------------------------- config
+local function saveConfig()
+    if not writefile then return false end
+    local data = { latency = LATENCY, value = PERFECT_VALUE, rel = PERFECT_REL, delays = {} }
+    for _, f in ipairs(features) do data.delays[f.id] = f.delay end
+    return (pcall(function() writefile(CONFIG_FILE, HttpService:JSONEncode(data)) end))
+end
+
+local function loadConfig()
+    if not (isfile and readfile and isfile(CONFIG_FILE)) then return false end
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end)
+    if not ok or type(data) ~= "table" then return false end
+    LATENCY = tonumber(data.latency) or LATENCY
+    PERFECT_VALUE = tonumber(data.value) or PERFECT_VALUE
+    PERFECT_REL = tonumber(data.rel) or PERFECT_REL
+    if type(data.delays) == "table" then
+        for _, f in ipairs(features) do
+            if f.id ~= "farm" and tonumber(data.delays[f.id]) then f.delay = tonumber(data.delays[f.id]) end
+        end
+    end
+    return true
+end
+loadConfig()
+
+---------------------------------------------------------------- scan (diagnostics)
+local function runScan()
+    local out, c = {}, 0
     for p in pairs(prompts) do
         if p.Parent and c < 120 then
             c += 1
@@ -566,11 +508,590 @@ scanBtn.MouseButton1Click:Connect(function()
     local text = table.concat(out, "\n")
     print(text)
     if setclipboard then pcall(setclipboard, text) end
-    status.Text = "scan: " .. #out .. " lines (clipboard)"
+    return #out
+end
+
+---------------------------------------------------------------- root + toast
+local gui = new("ScreenGui", {
+    Name = "TAF_Bench", ResetOnSpawn = false, IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50,
+}, nil)
+gui.Parent = (gethui and gethui()) or CoreGui
+
+local toastFrame = new("Frame", {
+    Size = UDim2.fromOffset(230, 30), AnchorPoint = Vector2.new(0.5, 1),
+    Position = UDim2.new(0.5, 0, 1, -14), BackgroundColor3 = C.panel,
+    Visible = false, ZIndex = 100,
+}, gui)
+corner(toastFrame, 8)
+stroke(toastFrame, C.accent)
+local toastLbl = label(toastFrame, "", 12, C.text, Enum.Font.GothamMedium, Enum.TextXAlignment.Center)
+toastLbl.Size = UDim2.fromScale(1, 1)
+toastLbl.ZIndex = 101
+
+local toastToken = 0
+local function toast(text, color)
+    toastToken += 1
+    local tok = toastToken
+    toastLbl.Text = text
+    toastLbl.TextColor3 = color or C.text
+    toastFrame.Visible = true
+    task.delay(1.8, function()
+        if toastToken == tok then toastFrame.Visible = false end
+    end)
+end
+
+local function copy(text, what)
+    if setclipboard then
+        pcall(setclipboard, text)
+        toast(what .. " copied", C.good)
+    else
+        toast("clipboard not supported", C.sub)
+    end
+end
+
+local statusLabels, statusText = {}, "ready"
+local function setStatus(t)
+    if t == statusText then return end
+    statusText = t
+    for _, l in ipairs(statusLabels) do l.Text = t end
+end
+
+---------------------------------------------------------------- player profile data
+local userId, userName, displayName = lp.UserId, lp.Name, lp.DisplayName
+local ageDays = lp.AccountAge
+local function ageText()
+    local y = math.floor(ageDays / 365)
+    local m = math.floor((ageDays % 365) / 30)
+    local d = (ageDays % 365) % 30
+    return ("%dy %dm %dd"):format(y, m, d)
+end
+local joinedText = os.date("!%d %b %Y", os.time() - ageDays * 86400)
+local membership = lp.MembershipType.Name == "None" and "Standard" or lp.MembershipType.Name
+local sessionStart = os.clock()
+
+local frames, fps = 0, 0
+conns[#conns + 1] = RunService.Heartbeat:Connect(function() frames += 1 end)
+
+local function pingText()
+    local ok, v = pcall(function() return StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+    return ok and (math.floor(v) .. " ms") or "-"
+end
+local function sessionText()
+    local s = math.floor(os.clock() - sessionStart)
+    return ("%02d:%02d:%02d"):format(math.floor(s / 3600), math.floor(s / 60) % 60, s % 60)
+end
+local function executorText()
+    local ok, name, ver = pcall(function() return identifyexecutor() end)
+    if not ok or not name then return "unknown" end
+    return ver and (name .. " " .. ver) or name
+end
+
+local function loadAvatar(img, ttype, tsize)
+    task.spawn(function()
+        local ok, content = pcall(function()
+            return Players:GetUserThumbnailAsync(userId, ttype, tsize)
+        end)
+        if ok and content and img.Parent then img.Image = content end
+    end)
+end
+
+---------------------------------------------------------------- window
+local cam = workspace.CurrentCamera
+local vp = cam and cam.ViewportSize or Vector2.new(800, 400)
+local W = math.clamp(math.floor(vp.X * 0.82), 380, 640)
+local H = math.clamp(math.floor(vp.Y * 0.80), 260, 400)
+local SW = 136 -- sidebar width
+
+local main = new("Frame", {
+    Size = UDim2.fromOffset(W, H), AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = C.bg,
+    BorderSizePixel = 0, ClipsDescendants = true,
+}, gui)
+corner(main, 12)
+stroke(main)
+
+-- title bar (drag handle)
+local titleBar = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.panel, BorderSizePixel = 0,
+}, main)
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1),
+    BackgroundColor3 = C.line, BorderSizePixel = 0 }, titleBar)
+local dot = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(14, 14),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0 }, titleBar)
+corner(dot, 4)
+local ttl = label(titleBar, "Throw a Friend", 13, C.text, Enum.Font.GothamBold)
+ttl.Position = UDim2.fromOffset(30, 0)
+ttl.Size = UDim2.fromOffset(120, 36)
+local ver = label(titleBar, "v" .. VERSION, 10, C.sub)
+ver.Position = UDim2.fromOffset(136, 0)
+ver.Size = UDim2.fromOffset(50, 36)
+
+local function titleBtn(text, xoff)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(26, 22), AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, xoff, 0.5, 0), BackgroundColor3 = C.card, Text = text,
+        TextColor3 = C.sub, Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = true,
+    }, titleBar)
+    corner(b, 6)
+    return b
+end
+local minBtn = titleBtn("-", -42)
+local closeBtn = titleBtn("x", -10)
+
+-- drag (mouse + touch)
+do
+    local dragging, start, origin
+    titleBar.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, start, origin = true, i.Position, main.Position
+        end
+    end)
+    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            main.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
+        end
+    end)
+    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+local body = new("Frame", {
+    Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36), BackgroundTransparency = 1,
+}, main)
+
+local sidebar = new("Frame", {
+    Size = UDim2.new(0, SW, 1, -22), BackgroundColor3 = C.panel, BorderSizePixel = 0,
+}, body)
+new("Frame", { Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, -1, 0, 0),
+    BackgroundColor3 = C.line, BorderSizePixel = 0 }, sidebar)
+
+local content = new("Frame", {
+    Position = UDim2.fromOffset(SW, 0), Size = UDim2.new(1, -SW, 1, -22), BackgroundTransparency = 1,
+}, body)
+
+local statusBar = new("Frame", {
+    Position = UDim2.new(0, 0, 1, -22), Size = UDim2.new(1, 0, 0, 22),
+    BackgroundColor3 = C.panel, BorderSizePixel = 0,
+}, body)
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line, BorderSizePixel = 0 }, statusBar)
+local sbl = label(statusBar, statusText, 10, C.sub)
+sbl.Position = UDim2.fromOffset(12, 1)
+sbl.Size = UDim2.new(1, -110, 1, -1)
+statusLabels[#statusLabels + 1] = sbl
+local hint = label(statusBar, "RightShift: hide", 10, C.sub, Enum.Font.Gotham, Enum.TextXAlignment.Right)
+hint.Position = UDim2.new(1, -108, 0, 1)
+hint.Size = UDim2.fromOffset(96, 21)
+
+-- minimize / close / floating opener
+local minimized = false
+minBtn.Activated:Connect(function()
+    minimized = not minimized
+    body.Visible = not minimized
+    tween(main, 0.15, { Size = UDim2.fromOffset(W, minimized and 36 or H) })
 end)
+
+local opener = new("TextButton", {
+    Size = UDim2.fromOffset(36, 36), Position = UDim2.new(0, 8, 0.5, -18),
+    BackgroundColor3 = C.panel, Text = "TAF", TextColor3 = C.accent,
+    Font = Enum.Font.GothamBold, TextSize = 11, Visible = false, AutoButtonColor = true,
+}, gui)
+corner(opener, 18)
+stroke(opener, C.accent)
+closeBtn.Activated:Connect(function() main.Visible = false end)
+opener.Activated:Connect(function() main.Visible = true end)
+main:GetPropertyChangedSignal("Visible"):Connect(function() opener.Visible = not main.Visible end)
+conns[#conns + 1] = UIS.InputBegan:Connect(function(i, gp)
+    if not gp and i.KeyCode == Enum.KeyCode.RightShift then main.Visible = not main.Visible end
+end)
+
+---------------------------------------------------------------- pages + components
+local pages, navBtns, switchSync, liveRows = {}, {}, {}, {}
+
+local function newPage(name)
+    local sf = new("ScrollingFrame", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 3, ScrollBarImageColor3 = C.line, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+    }, content)
+    new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, sf)
+    new("UIPadding", {
+        PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 12),
+    }, sf)
+    local pg = { frame = sf, n = 0 }
+    pages[name] = pg
+    return pg
+end
+
+local function addRow(pg, h)
+    pg.n += 1
+    local row = new("Frame", {
+        Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = C.card, LayoutOrder = pg.n,
+    }, pg.frame)
+    corner(row, 8)
+    stroke(row)
+    return row
+end
+
+local function header(pg, text)
+    pg.n += 1
+    local l = label(pg.frame, string.upper(text), 10, C.sub, Enum.Font.GothamBold)
+    l.Size = UDim2.new(1, 0, 0, 16)
+    l.LayoutOrder = pg.n
+end
+
+local function nameDesc(row, name, desc)
+    local n = label(row, name, 12, C.text, Enum.Font.GothamMedium)
+    n.Position = UDim2.fromOffset(12, 7)
+    n.Size = UDim2.new(1, -96, 0, 16)
+    local d = label(row, desc, 10, C.sub)
+    d.Position = UDim2.fromOffset(12, 24)
+    d.Size = UDim2.new(1, -96, 0, 14)
+end
+
+local function toggle(pg, id, name, desc)
+    local row = addRow(pg, 46)
+    nameDesc(row, name, desc)
+    local track = new("Frame", {
+        Size = UDim2.fromOffset(40, 22), AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -12, 0.5, 0), BackgroundColor3 = C.off,
+    }, row)
+    corner(track, 11)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(16, 16), Position = UDim2.fromOffset(3, 3), BackgroundColor3 = C.text,
+    }, track)
+    corner(knob, 8)
+    local function render(v)
+        tween(track, 0.15, { BackgroundColor3 = v and C.accent or C.off })
+        tween(knob, 0.15, { Position = v and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3) })
+    end
+    switchSync[id] = render
+    local hit = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, row)
+    hit.Activated:Connect(function()
+        enabled[id] = not enabled[id]
+        render(enabled[id])
+        toast(name .. (enabled[id] and " on" or " off"), enabled[id] and C.good or C.sub)
+        if not enabled[id] then setStatus(name .. " off") end
+    end)
+end
+
+local function slider(pg, name, desc, min, max, step, get, set, fmt)
+    local row = addRow(pg, 58)
+    local n = label(row, name, 12, C.text, Enum.Font.GothamMedium)
+    n.Position = UDim2.fromOffset(12, 6)
+    n.Size = UDim2.new(1, -90, 0, 16)
+    local val = label(row, "", 12, C.accent, Enum.Font.GothamBold, Enum.TextXAlignment.Right)
+    val.Position = UDim2.new(1, -72, 0, 6)
+    val.Size = UDim2.fromOffset(60, 16)
+    local track = new("Frame", {
+        Position = UDim2.new(0, 12, 0, 34), Size = UDim2.new(1, -24, 0, 6), BackgroundColor3 = C.off,
+    }, row)
+    corner(track, 3)
+    local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = C.accent }, track)
+    corner(fill, 3)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0, 0.5), BackgroundColor3 = C.text,
+    }, track)
+    corner(knob, 7)
+    local d = label(row, desc, 9, C.sub)
+    d.Position = UDim2.fromOffset(12, 43)
+    d.Size = UDim2.new(1, -24, 0, 12)
+
+    local function render()
+        local v = get()
+        local a = math.clamp((v - min) / (max - min), 0, 1)
+        fill.Size = UDim2.fromScale(a, 1)
+        knob.Position = UDim2.fromScale(a, 0.5)
+        val.Text = (fmt or "%s"):format(v)
+    end
+    local dragging = false
+    local function setFrom(x)
+        local a = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        local v = math.floor((min + a * (max - min)) / step + 0.5) * step
+        set(math.clamp(v, min, max))
+        render()
+    end
+    local hit = new("TextButton", {
+        Position = UDim2.new(0, 0, 0, 24), Size = UDim2.new(1, 0, 0, 30),
+        BackgroundTransparency = 1, Text = "",
+    }, row)
+    hit.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            pg.frame.ScrollingEnabled = false -- keep the page from scrolling while dragging
+            setFrom(i.Position.X)
+        end
+    end)
+    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            setFrom(i.Position.X)
+        end
+    end)
+    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+            pg.frame.ScrollingEnabled = true
+        end
+    end)
+    render()
+end
+
+local function buttonRow(pg, name, desc, btnText2, cb)
+    local row = addRow(pg, 46)
+    nameDesc(row, name, desc)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(72, 26), AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -12, 0.5, 0), BackgroundColor3 = C.accent, Text = btnText2,
+        TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 11, AutoButtonColor = true,
+    }, row)
+    corner(b, 6)
+    b.Activated:Connect(cb)
+end
+
+local function infoRow(pg, key, getter)
+    local row = addRow(pg, 28)
+    local k = label(row, key, 11, C.sub)
+    k.Position = UDim2.fromOffset(12, 0)
+    k.Size = UDim2.new(0.4, 0, 1, 0)
+    local v = label(row, "", 11, C.text, Enum.Font.GothamMedium, Enum.TextXAlignment.Right)
+    v.Position = UDim2.new(0.4, 0, 0, 0)
+    v.Size = UDim2.new(0.6, -12, 1, 0)
+    local ok, s = pcall(getter)
+    v.Text = ok and tostring(s) or "-"
+    liveRows[#liveRows + 1] = { lbl = v, get = getter }
+end
+
+local byId = {}
+for _, f in ipairs(features) do byId[f.id] = f end
+
+---------------------------------------------------------------- page: Farm
+do
+    local pg = newPage("Farm")
+    header(pg, "Automation")
+    toggle(pg, "farm", "Auto Farm", "Perfect x20 tap, then Throw Again, on loop")
+
+    local live = addRow(pg, 36)
+    local ld = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(12, 14),
+        BackgroundColor3 = C.good, BorderSizePixel = 0 }, live)
+    corner(ld, 4)
+    local ll = label(live, statusText, 11, C.text, Enum.Font.GothamMedium)
+    ll.Position = UDim2.fromOffset(28, 0)
+    ll.Size = UDim2.new(1, -40, 1, 0)
+    statusLabels[#statusLabels + 1] = ll
+
+    header(pg, "Tap tuning")
+    slider(pg, "Tap lead", "Fires slightly early to cancel input delay", 0, 0.15, 0.005,
+        function() return LATENCY end, function(v) LATENCY = v end, "%.3f s")
+    slider(pg, "Perfect threshold", "Minimum +N before the tap fires (20 = x20)", 14, 20, 1,
+        function() return PERFECT_VALUE end, function(v) PERFECT_VALUE = v end, "+%d")
+    slider(pg, "Marker zone", "How close to the top tip counts as perfect", 0.02, 0.2, 0.01,
+        function() return PERFECT_REL end, function(v) PERFECT_REL = v end, "%.2f")
+end
+
+---------------------------------------------------------------- page: Upgrades
+do
+    local pg = newPage("Upgrades")
+    header(pg, "Auto actions")
+    toggle(pg, "equip", "Equip Best", "Equips your strongest monsters")
+    slider(pg, "Equip interval", "Seconds between equip checks", 1, 15, 0.5,
+        function() return byId.equip.delay end, function(v) byId.equip.delay = v end, "%.1f s")
+    toggle(pg, "plot", "Upgrade Plot", "Triggers plot upgrade prompts")
+    slider(pg, "Plot interval", "Seconds between attempts", 0.5, 8, 0.5,
+        function() return byId.plot.delay end, function(v) byId.plot.delay = v end, "%.1f s")
+    toggle(pg, "utrain", "Upgrade Training", "Triggers training upgrade prompts")
+    slider(pg, "Training interval", "Seconds between attempts", 0.5, 8, 0.5,
+        function() return byId.utrain.delay end, function(v) byId.utrain.delay = v end, "%.1f s")
+end
+
+---------------------------------------------------------------- page: Profile
+do
+    local pg = newPage("Profile")
+    pg.n += 1
+    local card = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 112), BackgroundColor3 = C.card, LayoutOrder = pg.n,
+    }, pg.frame)
+    corner(card, 10)
+    stroke(card)
+    local big = new("ImageLabel", {
+        Size = UDim2.fromOffset(88, 88), Position = UDim2.fromOffset(12, 12),
+        BackgroundColor3 = C.off, BorderSizePixel = 0, Image = "",
+    }, card)
+    corner(big, 10)
+    loadAvatar(big, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size352x352)
+
+    local dn = label(card, displayName, 16, C.text, Enum.Font.GothamBold)
+    dn.Position = UDim2.fromOffset(112, 16)
+    dn.Size = UDim2.new(1, -124, 0, 22)
+    local un = label(card, "@" .. userName, 12, C.sub)
+    un.Position = UDim2.fromOffset(112, 40)
+    un.Size = UDim2.new(1, -124, 0, 16)
+    local idl = label(card, "ID " .. userId, 10, C.accent, Enum.Font.GothamBold)
+    idl.Position = UDim2.fromOffset(112, 62)
+    idl.Size = UDim2.new(1, -124, 0, 14)
+    local ml = label(card, membership .. "  |  " .. ageText(), 10, C.sub)
+    ml.Position = UDim2.fromOffset(112, 78)
+    ml.Size = UDim2.new(1, -124, 0, 14)
+
+    header(pg, "Account")
+    infoRow(pg, "Display name", function() return displayName end)
+    infoRow(pg, "Username", function() return "@" .. userName end)
+    infoRow(pg, "User ID", function() return userId end)
+    infoRow(pg, "Account age", ageText)
+    infoRow(pg, "Joined", function() return joinedText end)
+    infoRow(pg, "Membership", function() return membership end)
+
+    local ls = lp:FindFirstChild("leaderstats")
+    if ls then
+        header(pg, "Game stats")
+        for _, v in ipairs(ls:GetChildren()) do
+            if v:IsA("ValueBase") then
+                infoRow(pg, v.Name, function() return v.Value end)
+            end
+        end
+    end
+
+    header(pg, "Server")
+    infoRow(pg, "Players", function() return #Players:GetPlayers() .. "/" .. Players.MaxPlayers end)
+    infoRow(pg, "Place ID", function() return game.PlaceId end)
+    infoRow(pg, "Job ID", function() return game.JobId:sub(1, 8) .. "..." end)
+
+    header(pg, "Quick copy")
+    buttonRow(pg, "User ID", "Copies your numeric Roblox ID", "Copy", function()
+        copy(tostring(userId), "User ID")
+    end)
+    buttonRow(pg, "Profile link", "Copies your public profile URL", "Copy", function()
+        copy("https://www.roblox.com/users/" .. userId .. "/profile", "Profile link")
+    end)
+    buttonRow(pg, "Server Job ID", "Copies the full server ID", "Copy", function()
+        copy(game.JobId, "Job ID")
+    end)
+end
+
+---------------------------------------------------------------- page: System
+do
+    local pg = newPage("System")
+    header(pg, "Performance")
+    infoRow(pg, "FPS", function() return fps end)
+    infoRow(pg, "Ping", pingText)
+    infoRow(pg, "Session", sessionText)
+    infoRow(pg, "Executor", executorText)
+    infoRow(pg, "Script", function() return "v" .. VERSION end)
+
+    header(pg, "Tools")
+    buttonRow(pg, "Scan", "Copies visible prompts/buttons for debugging", "Run", function()
+        local n = runScan()
+        toast("scan: " .. n .. " lines", C.good)
+        setStatus("scan: " .. n .. " lines (clipboard)")
+    end)
+    buttonRow(pg, "Save settings", "Stores tuning to " .. CONFIG_FILE, "Save", function()
+        if saveConfig() then toast("settings saved", C.good) else toast("save not supported", C.sub) end
+    end)
+    buttonRow(pg, "Unload", "Stops everything and removes the menu", "Unload", function()
+        getgenv().TAF_LOADED()
+    end)
+end
+
+---------------------------------------------------------------- sidebar: profile card + nav
+local profileCard = new("TextButton", {
+    Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 0, 44),
+    BackgroundColor3 = C.card, Text = "", AutoButtonColor = true,
+}, sidebar)
+corner(profileCard, 8)
+stroke(profileCard)
+local mini = new("ImageLabel", {
+    Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(6, 6),
+    BackgroundColor3 = C.off, BorderSizePixel = 0, Image = "",
+}, profileCard)
+corner(mini, 16)
+loadAvatar(mini, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+local pn = label(profileCard, displayName, 11, C.text, Enum.Font.GothamBold)
+pn.Position = UDim2.fromOffset(44, 7)
+pn.Size = UDim2.new(1, -50, 0, 14)
+local pu = label(profileCard, "@" .. userName, 9, C.sub)
+pu.Position = UDim2.fromOffset(44, 22)
+pu.Size = UDim2.new(1, -50, 0, 14)
+
+local function showPage(name)
+    for n, pg in pairs(pages) do pg.frame.Visible = (n == name) end
+    for n, b in pairs(navBtns) do
+        local on = n == name
+        tween(b.btn, 0.12, { BackgroundTransparency = on and 0 or 1 })
+        b.btn.TextColor3 = on and C.text or C.sub
+        b.bar.Visible = on
+    end
+end
+
+local navList = new("Frame", {
+    Position = UDim2.fromOffset(8, 58), Size = UDim2.new(1, -16, 1, -64), BackgroundTransparency = 1,
+}, sidebar)
+new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, navList)
+for i, name in ipairs({ "Farm", "Upgrades", "Profile", "System" }) do
+    local b = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = C.card, BackgroundTransparency = 1,
+        Text = "   " .. name, TextColor3 = C.sub, Font = Enum.Font.GothamMedium, TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false, LayoutOrder = i,
+    }, navList)
+    corner(b, 6)
+    local bar = new("Frame", {
+        Size = UDim2.fromOffset(3, 14), Position = UDim2.new(0, 3, 0.5, -7),
+        BackgroundColor3 = C.accent, Visible = false, BorderSizePixel = 0,
+    }, b)
+    corner(bar, 2)
+    navBtns[name] = { btn = b, bar = bar }
+    b.Activated:Connect(function() showPage(name) end)
+end
+profileCard.Activated:Connect(function() showPage("Profile") end)
+showPage("Farm")
+
+---------------------------------------------------------------- live refresh (1 Hz, only while visible)
+task.spawn(function()
+    while alive do
+        fps, frames = frames, 0
+        if main.Visible and not minimized then
+            for _, r in ipairs(liveRows) do
+                local ok, v = pcall(r.get)
+                local s = ok and tostring(v) or "-"
+                if r.lbl.Text ~= s then r.lbl.Text = s end
+            end
+        end
+        task.wait(1)
+    end
+end)
+
+---------------------------------------------------------------- feature loops
+for _, f in ipairs(features) do
+    task.spawn(function()
+        while alive do
+            if enabled[f.id] then
+                local ok, n = pcall(f.run)
+                if ok then
+                    if n then
+                        setStatus(f.name .. ": " .. (n > 0 and (n .. " hit") or "idle, nothing on screen"))
+                    end
+                    if dbg.text then
+                        setStatus(dbg.text)
+                        dbg.text = nil
+                    end
+                else
+                    setStatus(f.name .. ": error")
+                    warn("[TAF] " .. f.id .. " " .. tostring(n))
+                end
+            end
+            task.wait(f.wait and f.wait() or f.delay)
+        end
+    end)
+end
 
 getgenv().TAF_LOADED = function()
     alive = false
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     pcall(function() gui:Destroy() end)
 end
+
+toast("Loaded v" .. VERSION .. " | " .. displayName, C.good)
