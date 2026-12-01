@@ -597,75 +597,90 @@ local function loadAvatar(img, ttype, tsize)
 end
 
 ---------------------------------------------------------------- window
+local NAME = "Lexxy bunny :3"
 local cam = workspace.CurrentCamera
 local vp = cam and cam.ViewportSize or Vector2.new(800, 400)
-local W = math.clamp(math.floor(vp.X * 0.82), 380, 640)
-local H = math.clamp(math.floor(vp.Y * 0.80), 260, 400)
-local SW = 136 -- sidebar width
+local W = math.clamp(math.floor(vp.X * 0.82), 300, 640)
+local H = math.clamp(math.floor(vp.Y * 0.80), 220, 400)
+local MINW, MINH = 280, 200
+local SW = W < 420 and 108 or 136 -- sidebar gets narrower when the window is small
 
 local main = new("Frame", {
-    Size = UDim2.fromOffset(W, H), AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = C.bg,
-    BorderSizePixel = 0, ClipsDescendants = true,
+    Size = UDim2.fromOffset(W, H),
+    Position = UDim2.fromOffset(math.floor((vp.X - W) / 2), math.floor((vp.Y - H) / 2)),
+    BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true,
 }, gui)
 corner(main, 12)
 stroke(main)
 
--- title bar (drag handle)
-local titleBar = new("Frame", {
-    Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.panel, BorderSizePixel = 0,
-}, main)
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1),
-    BackgroundColor3 = C.line, BorderSizePixel = 0 }, titleBar)
-local dot = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(14, 14),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0 }, titleBar)
-corner(dot, 4)
-local ttl = label(titleBar, "Throw a Friend", 13, C.text, Enum.Font.GothamBold)
-ttl.Position = UDim2.fromOffset(30, 0)
-ttl.Size = UDim2.fromOffset(120, 36)
-local ver = label(titleBar, "v" .. VERSION, 10, C.sub)
-ver.Position = UDim2.fromOffset(136, 0)
-ver.Size = UDim2.fromOffset(50, 36)
-
-local function titleBtn(text, xoff)
-    local b = new("TextButton", {
-        Size = UDim2.fromOffset(26, 22), AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, xoff, 0.5, 0), BackgroundColor3 = C.card, Text = text,
-        TextColor3 = C.sub, Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = true,
-    }, titleBar)
-    corner(b, 6)
-    return b
+-- keep frames on screen (top-left anchored)
+local function placeAt(frame, x, y, w, h, topPad)
+    local v = gui.AbsoluteSize
+    frame.Position = UDim2.fromOffset(
+        math.clamp(x, 0, math.max(0, v.X - w)),
+        math.clamp(y, topPad or 0, math.max(topPad or 0, v.Y - h)))
 end
-local minBtn = titleBtn("-", -42)
-local closeBtn = titleBtn("x", -10)
+local function clampFrame(frame, topPad)
+    local s, p = frame.AbsoluteSize, frame.AbsolutePosition
+    placeAt(frame, p.X, p.Y, s.X, s.Y, topPad)
+end
 
--- drag (mouse + touch)
-do
-    local dragging, start, origin
-    titleBar.InputBegan:Connect(function(i)
+-- drag from any handle; a short press without moving counts as a tap
+local function makeDraggable(handle, target, onTap, topPad)
+    local dragging, moved, start, origin, tracked = false, false, nil, nil, nil
+    local threshold = onTap and 6 or 2
+    handle.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, start, origin = true, i.Position, main.Position
+            dragging, moved = true, false
+            start, origin = i.Position, target.Position
+            tracked = i.UserInputType == Enum.UserInputType.Touch and i or nil
         end
     end)
     conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - start
-            main.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
+        if not dragging then return end
+        local mine = (tracked and i == tracked)
+            or (not tracked and i.UserInputType == Enum.UserInputType.MouseMovement)
+        if not mine then return end
+        local d = i.Position - start
+        if d.Magnitude > threshold then moved = true end
+        if moved then
+            target.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
         end
     end)
     conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+            dragging, tracked = false, nil
+            if moved then clampFrame(target, topPad) elseif onTap then onTap() end
         end
     end)
 end
 
+-- title bar
+local titleBar = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = C.panel, BorderSizePixel = 0, Active = true,
+}, main)
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1),
+    BackgroundColor3 = C.line, BorderSizePixel = 0 }, titleBar)
+local dot = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(14, 16),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0 }, titleBar)
+corner(dot, 4)
+local ttl = label(titleBar, NAME, 13, C.text, Enum.Font.GothamBold)
+ttl.Position = UDim2.fromOffset(30, 0)
+ttl.Size = UDim2.new(1, -78, 1, 0)
+
+local minBtn = new("TextButton", {
+    Size = UDim2.fromOffset(32, 26), AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -8, 0.5, 0), BackgroundColor3 = C.card, Text = "-",
+    TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 16, AutoButtonColor = true,
+}, titleBar)
+corner(minBtn, 7)
+
 local body = new("Frame", {
-    Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36), BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 1, -40), BackgroundTransparency = 1,
 }, main)
 
 local sidebar = new("Frame", {
-    Size = UDim2.new(0, SW, 1, -22), BackgroundColor3 = C.panel, BorderSizePixel = 0,
+    Size = UDim2.new(0, SW, 1, -22), BackgroundColor3 = C.panel, BorderSizePixel = 0, Active = true,
 }, body)
 new("Frame", { Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, -1, 0, 0),
     BackgroundColor3 = C.line, BorderSizePixel = 0 }, sidebar)
@@ -676,37 +691,113 @@ local content = new("Frame", {
 
 local statusBar = new("Frame", {
     Position = UDim2.new(0, 0, 1, -22), Size = UDim2.new(1, 0, 0, 22),
-    BackgroundColor3 = C.panel, BorderSizePixel = 0,
+    BackgroundColor3 = C.panel, BorderSizePixel = 0, Active = true,
 }, body)
 new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line, BorderSizePixel = 0 }, statusBar)
 local sbl = label(statusBar, statusText, 10, C.sub)
 sbl.Position = UDim2.fromOffset(12, 1)
-sbl.Size = UDim2.new(1, -110, 1, -1)
+sbl.Size = UDim2.new(1, -150, 1, -1)
 statusLabels[#statusLabels + 1] = sbl
-local hint = label(statusBar, "RightShift: hide", 10, C.sub, Enum.Font.Gotham, Enum.TextXAlignment.Right)
-hint.Position = UDim2.new(1, -108, 0, 1)
-hint.Size = UDim2.fromOffset(96, 21)
+local hint = label(statusBar, "RightShift: cube", 10, C.sub, Enum.Font.Gotham, Enum.TextXAlignment.Right)
+hint.Position = UDim2.new(1, -134, 0, 1)
+hint.Size = UDim2.fromOffset(104, 21)
 
--- minimize / close / floating opener
-local minimized = false
-minBtn.Activated:Connect(function()
-    minimized = not minimized
-    body.Visible = not minimized
-    tween(main, 0.15, { Size = UDim2.fromOffset(W, minimized and 36 or H) })
-end)
+local function applyLayout()
+    SW = W < 420 and 108 or 136
+    main.Size = UDim2.fromOffset(W, H)
+    sidebar.Size = UDim2.new(0, SW, 1, -22)
+    content.Position = UDim2.fromOffset(SW, 0)
+    content.Size = UDim2.new(1, -SW, 1, -22)
+end
 
-local opener = new("TextButton", {
-    Size = UDim2.fromOffset(36, 36), Position = UDim2.new(0, 8, 0.5, -18),
-    BackgroundColor3 = C.panel, Text = "TAF", TextColor3 = C.accent,
-    Font = Enum.Font.GothamBold, TextSize = 11, Visible = false, AutoButtonColor = true,
+-- resize grips: corner = width + height, right edge = width only
+local function makeResizer(handle, dw, dh)
+    local active, start, w0, h0, tracked = false, nil, 0, 0, nil
+    handle.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            active, start, w0, h0 = true, i.Position, W, H
+            tracked = i.UserInputType == Enum.UserInputType.Touch and i or nil
+        end
+    end)
+    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+        if not active then return end
+        local mine = (tracked and i == tracked)
+            or (not tracked and i.UserInputType == Enum.UserInputType.MouseMovement)
+        if not mine then return end
+        local d = i.Position - start
+        local v, p = gui.AbsoluteSize, main.AbsolutePosition
+        W = math.clamp(w0 + d.X * dw, MINW, math.max(MINW, v.X - p.X))
+        H = math.clamp(h0 + d.Y * dh, MINH, math.max(MINH, v.Y - p.Y))
+        applyLayout()
+    end)
+    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+        if active and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+            active, tracked = false, nil
+        end
+    end)
+end
+
+local gripCorner = new("Frame", {
+    Size = UDim2.fromOffset(26, 26), AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 0, 1, 0),
+    BackgroundTransparency = 1, Active = true, ZIndex = 10,
+}, main)
+for _, p in ipairs({ { 17, 17 }, { 10, 17 }, { 17, 10 } }) do
+    local d = new("Frame", { Size = UDim2.fromOffset(3, 3), Position = UDim2.fromOffset(p[1], p[2]),
+        BackgroundColor3 = C.sub, BorderSizePixel = 0, ZIndex = 11 }, gripCorner)
+    corner(d, 2)
+end
+local gripEdge = new("Frame", {
+    Size = UDim2.new(0, 12, 1, -100), Position = UDim2.new(1, -12, 0, 50),
+    BackgroundTransparency = 1, Active = true, ZIndex = 10,
+}, main)
+local edgePill = new("Frame", {
+    Size = UDim2.fromOffset(3, 30), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
+    BackgroundColor3 = C.line, BorderSizePixel = 0, ZIndex = 11,
+}, gripEdge)
+corner(edgePill, 2)
+makeResizer(gripCorner, 1, 1)
+makeResizer(gripEdge, 1, 0)
+
+-- drag from the title bar, the sidebar background and the status bar
+makeDraggable(titleBar, main)
+makeDraggable(sidebar, main)
+makeDraggable(statusBar, main)
+
+---------------------------------------------------------------- bunny cube (collapsed state)
+local cube = new("Frame", {
+    Size = UDim2.fromOffset(46, 46), Position = UDim2.fromOffset(12, math.floor(vp.Y / 2) - 23),
+    BackgroundColor3 = C.panel, BorderSizePixel = 0, Visible = false, Active = true, ZIndex = 30,
 }, gui)
-corner(opener, 18)
-stroke(opener, C.accent)
-closeBtn.Activated:Connect(function() main.Visible = false end)
-opener.Activated:Connect(function() main.Visible = true end)
-main:GetPropertyChangedSignal("Visible"):Connect(function() opener.Visible = not main.Visible end)
+corner(cube, 10)
+stroke(cube, C.accent, 1.5)
+for _, x in ipairs({ 9, 28 }) do -- two little ears
+    local ear = new("Frame", { Size = UDim2.fromOffset(9, 14), Position = UDim2.fromOffset(x, -9),
+        BackgroundColor3 = C.accent, BorderSizePixel = 0 }, cube)
+    corner(ear, 5)
+end
+local face = label(cube, ":3", 18, C.accent, Enum.Font.GothamBold, Enum.TextXAlignment.Center)
+face.Size = UDim2.fromScale(1, 1)
+face.ZIndex = 31
+
+local function collapse()
+    local p = main.AbsolutePosition
+    main.Visible = false
+    placeAt(cube, p.X, p.Y + 10, 46, 46, 10)
+    cube.Visible = true
+end
+local function expand()
+    local p = cube.AbsolutePosition
+    cube.Visible = false
+    placeAt(main, p.X, p.Y, W, H)
+    main.Visible = true
+end
+
+makeDraggable(cube, cube, expand, 10) -- drag to move, tap to open
+minBtn.Activated:Connect(collapse)
 conns[#conns + 1] = UIS.InputBegan:Connect(function(i, gp)
-    if not gp and i.KeyCode == Enum.KeyCode.RightShift then main.Visible = not main.Visible end
+    if not gp and i.KeyCode == Enum.KeyCode.RightShift then
+        if main.Visible then collapse() else expand() end
+    end
 end)
 
 ---------------------------------------------------------------- pages + components
@@ -1053,7 +1144,7 @@ showPage("Farm")
 task.spawn(function()
     while alive do
         fps, frames = frames, 0
-        if main.Visible and not minimized then
+        if main.Visible then
             for _, r in ipairs(liveRows) do
                 local ok, v = pcall(r.get)
                 local s = ok and tostring(v) or "-"
@@ -1094,4 +1185,4 @@ getgenv().TAF_LOADED = function()
     pcall(function() gui:Destroy() end)
 end
 
-toast("Loaded v" .. VERSION .. " | " .. displayName, C.good)
+toast(NAME .. " v" .. VERSION .. " | " .. displayName, C.good)
